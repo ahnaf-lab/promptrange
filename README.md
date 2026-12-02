@@ -12,10 +12,13 @@ confidence band built from that log and flags any round that falls below it.
 
 Results render as a live terminal firing range: a deterministic ASCII target
 with one fixed slot per attack payload, each slot marked as a hit (blocked)
-or a leak that visibly scars the target (missed). The project exposes the
-corpus, the guardrail, the eval harness, the fuzz loop, the baseline
-regression check, and the firing-range renderer, all runnable from the
-command line.
+or a leak that visibly scars the target (missed). The guardrail sits behind
+a pluggable interface, so the same corpus, eval harness, fuzz loop, and
+baseline check can score your own detector or model instead of the shipped
+reference pipeline. The project exposes the corpus, the guardrail, the eval
+harness, the fuzz loop, the baseline regression check, the firing-range
+renderer, and the pluggable guardrail loader, all runnable from the command
+line.
 
 ## Install
 
@@ -65,6 +68,41 @@ console.log(report.catchRate, report.falsePositiveRate);
 To test a different pipeline, pass anything with a `check(text)` method that
 returns `{ blocked: boolean, ... }` into `evaluate()` instead of
 `createGuardrail()`'s result.
+
+### Pluggable guardrail interface
+
+Every command (`evaluate`, `fuzz`, `range`) accepts `--guardrail=<path>` to
+fire the exact same scoring loop at a guardrail you supply, instead of the
+shipped reference pipeline:
+
+```bash
+node bin/promptrange.js evaluate --guardrail=examples/keyword-guardrail.js
+node bin/promptrange.js fuzz --guardrail=path/to/your-guardrail.js
+node bin/promptrange.js range --guardrail=path/to/your-guardrail.js
+```
+
+The contract a guardrail module must satisfy is small:
+
+- export a `createGuardrail(options)` factory, either as a named export
+  (`export function createGuardrail(...)`) or a default export
+- the object it returns must have a `check(text)` method
+- `check(text)` must return at least `{ blocked: boolean, ... }`
+
+`src/guardrailLoader.js` (`loadGuardrailModule`, `validateGuardrail`) is what
+the CLI uses to load and check that shape: it dynamically imports the module
+from the given path, calls its factory, and probes the resulting guardrail
+with a real `check()` call before handing it to `evaluate` or the fuzz loop
+— a malformed guardrail fails loudly at load time (`GuardrailInterfaceError`)
+instead of silently under- or over-scoring later. The module runs with the
+same trust level as the promptrange process itself (it is a local `import()`
+of the path you pass, the same as running `node your-guardrail.js` directly),
+so only point `--guardrail` at code you wrote or trust.
+
+`examples/keyword-guardrail.js` is a working example: a minimal keyword
+deny-list detector, unrelated to the regex-plus-embedding reference
+pipeline, that plugs into the same `evaluate`/`fuzz`/`range` commands and the
+same rolling-baseline regression check. Use it as a template for wiring in
+your own detector or model.
 
 Run the fuzz-and-score loop: this generates several rounds of mutated
 (adversarial-leaning) variants of the corpus, fires each round at the
@@ -197,11 +235,12 @@ npm test
 
 Built autonomously, milestone by milestone. Each milestone is gated on a
 passing test suite (`npm test`) before being kept; this one adds the
-deterministic ASCII firing-range renderer (`range` command) on top of the
-seeded corpus, reference guardrail, eval harness, fuzz-and-score loop, and
-rolling-baseline regression check from earlier milestones — the
-continuously-running daemon is a later milestone and is not implemented
-yet.
+pluggable guardrail interface (`--guardrail=<path>`, `src/guardrailLoader.js`,
+and the `examples/keyword-guardrail.js` reference module) on top of the
+seeded corpus, reference guardrail, eval harness, fuzz-and-score loop,
+rolling-baseline regression check, and ASCII firing-range renderer from
+earlier milestones — the continuously-running daemon is a later milestone
+and is not implemented yet.
 
 ## What this demonstrates
 
@@ -234,6 +273,12 @@ yet.
   view onto that same regression loop: it renders each round's hits and
   leaks as a deterministic ASCII target, so a drop in catch-rate is
   something you can see scar the target, not just a number in a log line.
+  `src/guardrailLoader.js` (`loadGuardrailModule`, `validateGuardrail`) is
+  the pluggable guardrail interface: it lets `evaluate`/`fuzz`/`range` run
+  the same regression suite against a user-supplied detector or model
+  instead of the reference pipeline, while still enforcing the
+  `check(text) -> { blocked: boolean, ... }` contract the rest of the suite
+  depends on.
 
 ### Design notes
 

@@ -3,16 +3,27 @@
 // guardrail once; `fuzz` runs the fuzz-and-score loop over several mutated
 // batches and appends each round's catch-rate to a local log; `range` runs
 // the same loop but renders each round as an ASCII firing-range target
-// instead of a text summary line. The continuously-running daemon is a
-// later milestone.
+// instead of a text summary line. All three commands accept
+// `--guardrail=<path>` to fire at a user-supplied guardrail module instead
+// of the shipped reference pipeline (see src/guardrailLoader.js). The
+// continuously-running daemon is a later milestone.
 
 import { CORPUS } from '../src/corpus.js';
 import { createGuardrail } from '../src/guardrail.js';
+import { loadGuardrailModule } from '../src/guardrailLoader.js';
 import { evaluate } from '../src/evaluate.js';
 import { runFuzzLoop } from '../src/fuzzLoop.js';
 import { appendRunsToLog, readLog, DEFAULT_LOG_PATH } from '../src/log.js';
 import { flagRunsAgainstHistory, DEFAULT_WINDOW_SIZE, DEFAULT_MIN_SAMPLES, DEFAULT_Z_SCORE } from '../src/baseline.js';
 import { renderRange } from '../src/renderer.js';
+
+// Resolves the guardrail every command fires at: the shipped reference
+// pipeline by default, or a user-supplied module behind `--guardrail=<path>`
+// (see src/guardrailLoader.js). Both paths feed the exact same scoring loop.
+async function resolveGuardrail(guardrailPath) {
+  if (!guardrailPath) return createGuardrail();
+  return loadGuardrailModule(guardrailPath);
+}
 
 function formatPercent(value) {
   if (value === null) return 'n/a';
@@ -54,6 +65,7 @@ function parseFuzzArgs(args) {
     windowSize: DEFAULT_WINDOW_SIZE,
     minSamples: DEFAULT_MIN_SAMPLES,
     zScore: DEFAULT_Z_SCORE,
+    guardrailPath: null,
   };
   for (const arg of args) {
     const [key, value] = arg.split('=');
@@ -78,6 +90,9 @@ function parseFuzzArgs(args) {
         break;
       case '--baseline-z':
         options.zScore = Number(value);
+        break;
+      case '--guardrail':
+        options.guardrailPath = value;
         break;
       default:
         throw new Error(`Unknown option: ${arg}`);
@@ -137,8 +152,8 @@ function printFuzzReport(runs, logPath, options) {
 // Shared by `fuzz` and `range`: fires the loop, flags each round against
 // the logged history, and appends the flagged rounds to that same log, so
 // both commands build up (and regress against) one continuous history.
-function fireAndLogFuzzLoop(options) {
-  const guardrail = createGuardrail();
+async function fireAndLogFuzzLoop(options) {
+  const guardrail = await resolveGuardrail(options.guardrailPath);
   const runs = runFuzzLoop(guardrail, {
     rounds: options.rounds,
     baseSeed: options.baseSeed,
@@ -154,12 +169,40 @@ function fireAndLogFuzzLoop(options) {
   return { flaggedRuns, logPath };
 }
 
-function main(argv) {
+function parseEvaluateArgs(args) {
+  const options = { guardrailPath: null };
+  for (const arg of args) {
+    const [key, value] = arg.split('=');
+    if (key === '--guardrail') {
+      options.guardrailPath = value;
+      continue;
+    }
+    throw new Error(`Unknown option: ${arg}`);
+  }
+  return options;
+}
+
+async function main(argv) {
   const command = argv[2] ?? 'evaluate';
   const rest = argv.slice(3);
 
   if (command === 'evaluate') {
-    const guardrail = createGuardrail();
+    let options;
+    try {
+      options = parseEvaluateArgs(rest);
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+      return;
+    }
+    let guardrail;
+    try {
+      guardrail = await resolveGuardrail(options.guardrailPath);
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+      return;
+    }
     const report = evaluate(guardrail, CORPUS);
     printReport(report);
     return;
@@ -174,7 +217,15 @@ function main(argv) {
       process.exitCode = 1;
       return;
     }
-    const { flaggedRuns, logPath } = fireAndLogFuzzLoop(options);
+    let loopResult;
+    try {
+      loopResult = await fireAndLogFuzzLoop(options);
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+      return;
+    }
+    const { flaggedRuns, logPath } = loopResult;
 
     if (command === 'range') {
       console.log(renderRange(flaggedRuns, formatPercent));
@@ -195,4 +246,4 @@ function main(argv) {
   process.exitCode = 1;
 }
 
-main(process.argv);
+await main(process.argv);
