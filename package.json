@@ -1,0 +1,17 @@
+{
+  "name": "promptrange",
+  "version": "0.1.0",
+  "description": "A daemon that fires a seeded corpus of prompt-injection, jailbreak, and PII-leak payloads at a guardrail pipeline and scores catch-rate over time.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "promptrange": "bin/promptrange.js"
+  },
+  "scripts": {
+    "test": "node --test",
+    "evaluate": "node bin/promptrange.js evaluate"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
