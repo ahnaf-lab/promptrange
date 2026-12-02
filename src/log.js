@@ -17,6 +17,7 @@ function summarize(run) {
     catchRate: run.catchRate,
     leakCount: run.leaks.length,
     falsePositiveCount: run.falsePositives.length,
+    regressionFlagged: run.regression?.flagged ?? false,
   };
 }
 

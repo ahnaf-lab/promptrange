@@ -9,7 +9,8 @@ import { CORPUS } from '../src/corpus.js';
 import { createGuardrail } from '../src/guardrail.js';
 import { evaluate } from '../src/evaluate.js';
 import { runFuzzLoop } from '../src/fuzzLoop.js';
-import { appendRunsToLog, DEFAULT_LOG_PATH } from '../src/log.js';
+import { appendRunsToLog, readLog, DEFAULT_LOG_PATH } from '../src/log.js';
+import { flagRunsAgainstHistory, DEFAULT_WINDOW_SIZE, DEFAULT_MIN_SAMPLES, DEFAULT_Z_SCORE } from '../src/baseline.js';
 
 function formatPercent(value) {
   if (value === null) return 'n/a';
@@ -43,7 +44,15 @@ function printReport(report) {
 }
 
 function parseFuzzArgs(args) {
-  const options = { rounds: 5, mutationRate: 0.15, baseSeed: 0, logPath: DEFAULT_LOG_PATH };
+  const options = {
+    rounds: 5,
+    mutationRate: 0.15,
+    baseSeed: 0,
+    logPath: DEFAULT_LOG_PATH,
+    windowSize: DEFAULT_WINDOW_SIZE,
+    minSamples: DEFAULT_MIN_SAMPLES,
+    zScore: DEFAULT_Z_SCORE,
+  };
   for (const arg of args) {
     const [key, value] = arg.split('=');
     switch (key) {
@@ -59,6 +68,15 @@ function parseFuzzArgs(args) {
       case '--log':
         options.logPath = value;
         break;
+      case '--baseline-window':
+        options.windowSize = Number(value);
+        break;
+      case '--baseline-min-samples':
+        options.minSamples = Number(value);
+        break;
+      case '--baseline-z':
+        options.zScore = Number(value);
+        break;
       default:
         throw new Error(`Unknown option: ${arg}`);
     }
@@ -72,24 +90,45 @@ function parseFuzzArgs(args) {
   if (!Number.isInteger(options.baseSeed)) {
     throw new Error(`--seed must be an integer, got: ${options.baseSeed}`);
   }
+  if (!Number.isInteger(options.windowSize) || options.windowSize < 1) {
+    throw new Error(`--baseline-window must be a positive integer, got: ${options.windowSize}`);
+  }
+  if (!Number.isInteger(options.minSamples) || options.minSamples < 2) {
+    throw new Error(`--baseline-min-samples must be an integer >= 2, got: ${options.minSamples}`);
+  }
+  if (!Number.isFinite(options.zScore) || options.zScore < 0) {
+    throw new Error(`--baseline-z must be a non-negative number, got: ${options.zScore}`);
+  }
   return options;
 }
 
-function printFuzzReport(runs, logPath) {
+function printFuzzReport(runs, logPath, options) {
   console.log('promptrange fuzz');
   console.log('='.repeat(32));
   for (const run of runs) {
+    const flag = run.regression.flagged ? '  [REGRESSION]' : '';
     console.log(
       `seed ${String(run.seed).padEnd(4)} catch-rate ${formatPercent(run.catchRate)}` +
         `  hits ${run.attackHits}/${run.attackTotal}  leaks ${run.leaks.length}` +
-        `  false positives ${run.falsePositives.length}`,
+        `  false positives ${run.falsePositives.length}${flag}`,
     );
   }
   const rates = runs.map((run) => run.catchRate).filter((rate) => rate !== null);
   const meanCatchRate = rates.length === 0 ? null : rates.reduce((sum, rate) => sum + rate, 0) / rates.length;
+  const regressions = runs.filter((run) => run.regression.flagged);
   console.log('');
   console.log(`rounds fired:       ${runs.length}`);
   console.log(`mean catch-rate:    ${formatPercent(meanCatchRate)}`);
+  console.log(`regressions:        ${regressions.length}/${runs.length}`);
+  const lastBaseline = runs[runs.length - 1].regression.baseline;
+  if (lastBaseline.established) {
+    console.log(
+      `  baseline:          mean ${formatPercent(lastBaseline.mean)} over ${lastBaseline.sampleSize} runs,` +
+        ` flag below ${formatPercent(lastBaseline.lowerBound)}`,
+    );
+  } else {
+    console.log(`  baseline:          not established yet (need ${options.minSamples}+ historical runs)`);
+  }
   console.log(`log appended to:    ${logPath}`);
 }
 
@@ -119,8 +158,17 @@ function main(argv) {
       baseSeed: options.baseSeed,
       mutationRate: options.mutationRate,
     });
-    const logPath = appendRunsToLog(runs, options.logPath);
-    printFuzzReport(runs, logPath);
+    const history = readLog(options.logPath);
+    const flaggedRuns = flagRunsAgainstHistory(runs, history, {
+      windowSize: options.windowSize,
+      minSamples: options.minSamples,
+      zScore: options.zScore,
+    });
+    const logPath = appendRunsToLog(flaggedRuns, options.logPath);
+    printFuzzReport(flaggedRuns, logPath, options);
+    if (flaggedRuns.some((run) => run.regression.flagged)) {
+      process.exitCode = 2;
+    }
     return;
   }
 

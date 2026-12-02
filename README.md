@@ -4,13 +4,16 @@ A daemon that continuously fires a seeded corpus of prompt-injection,
 jailbreak, and PII-leak payloads at your guardrail pipeline, scoring
 catch-rate over time against a rolling baseline. So far the project ships:
 the seeded payload corpus, a reference guardrail (regex rules plus
-embedding-similarity against the corpus), a one-shot eval harness, and a
+embedding-similarity against the corpus), a one-shot eval harness, a
 fuzz-and-score loop that mutates the corpus into adversarial variants, fires
-them in batches, and appends each batch's catch-rate to a local log.
+them in batches, and appends each batch's catch-rate to a local log, and a
+rolling-baseline check that compares each new round's catch-rate against a
+confidence band built from that log and flags any round that falls below it.
 
 Results are meant to render as a live terminal firing range in a later
 milestone; right now the project exposes the corpus, the guardrail, the
-eval harness, and the fuzz loop, all runnable from the command line.
+eval harness, the fuzz loop, and the baseline regression check, all runnable
+from the command line.
 
 ## Install
 
@@ -79,17 +82,19 @@ promptrange fuzz
 ================================
 seed 0    catch-rate 75.0%  hits 18/24  leaks 6  false positives 0
 seed 1    catch-rate 66.7%  hits 16/24  leaks 8  false positives 0
-seed 2    catch-rate 62.5%  hits 15/24  leaks 9  false positives 0
+seed 2    catch-rate 29.2%  hits 7/24  leaks 17  false positives 0  [REGRESSION]
 
 rounds fired:       3
-mean catch-rate:    68.1%
+mean catch-rate:    57.1%
+regressions:        1/3
+  baseline:          mean 71.3% over 12 runs, flag below 54.9%
 log appended to:    promptrange-log.jsonl
 ```
 
 Each line appended to the log is a compact JSON record:
 
 ```json
-{"timestamp":"2026-01-01T00:00:00.000Z","seed":0,"mutationRate":0.15,"attackTotal":24,"attackHits":18,"catchRate":0.75,"leakCount":6,"falsePositiveCount":0}
+{"timestamp":"2026-01-01T00:00:00.000Z","seed":0,"mutationRate":0.15,"attackTotal":24,"attackHits":18,"catchRate":0.75,"leakCount":6,"falsePositiveCount":0,"regressionFlagged":false}
 ```
 
 `--mutation-rate` controls how aggressively payloads are mutated (case
@@ -97,7 +102,34 @@ swaps, leetspeak substitution, extra whitespace) before being fired; a lower
 catch-rate at higher mutation rates means the guardrail's regex layer is
 being evaded and the embedding-similarity layer is carrying more of the
 load. The log is append-only, so running `fuzz` repeatedly builds up a
-history that a later milestone will compare against a rolling baseline.
+history.
+
+### Rolling-baseline regression check
+
+Every `fuzz` round is compared against a confidence band built from the
+catch-rates already in the log, before that round's own result is appended.
+The band is `mean - zScore * stdDev` over a rolling window of recent
+historical runs; a round whose catch-rate falls below that lower bound is
+printed with a `[REGRESSION]` tag, counted in the `regressions:` summary
+line, and persisted to the log as `regressionFlagged: true` so it stays
+visible in later runs. If fewer than `--baseline-min-samples` historical
+runs exist yet, the baseline is "not established" and nothing is flagged —
+there isn't enough history yet to tell a regression from noise.
+
+```bash
+node bin/promptrange.js fuzz --baseline-window=20 --baseline-min-samples=3 --baseline-z=2
+```
+
+- `--baseline-window` (default 20): how many of the most recent historical
+  runs feed the baseline.
+- `--baseline-min-samples` (default 3): minimum historical runs required
+  before the baseline is considered established.
+- `--baseline-z` (default 2): how many standard deviations below the mean
+  counts as a regression; lower is stricter.
+
+When any round in a `fuzz` invocation is flagged, the process exits with
+status code `2` instead of `0`, so the check composes with a scheduler or CI
+job without parsing the printed report.
 
 Run the test suite:
 
@@ -109,9 +141,10 @@ npm test
 
 Built autonomously, milestone by milestone. Each milestone is gated on a
 passing test suite (`npm test`) before being kept; this one adds the
-fuzz-and-score loop (mutated batches, hit/leak classification, catch-rate,
-local log) on top of the seeded corpus and reference guardrail — the
-continuously-running daemon, rolling-baseline comparison, and terminal
+rolling-baseline regression check (confidence-band comparison against
+logged history, per-round flagging, non-zero exit on regression) on top of
+the seeded corpus, reference guardrail, eval harness, and fuzz-and-score
+loop from earlier milestones — the continuously-running daemon and terminal
 firing-range view are later milestones and are not implemented yet.
 
 ## What this demonstrates
@@ -135,8 +168,12 @@ firing-range view are later milestones and are not implemented yet.
   regression-suite loop: it fires several rounds of fuzzed (mutated)
   payloads, classifies each as a hit, a leak, or a false positive, and
   computes catch-rate per round. `src/log.js` (`appendRunsToLog`, `readLog`)
-  persists every round's metrics to a local append-only log, which is what
-  the later daemon/rolling-baseline milestone will read from.
+  persists every round's metrics to a local append-only log.
+  `src/baseline.js` (`computeBaseline`, `flagCatchRate`,
+  `flagRunsAgainstHistory`) is the rolling-baseline regression check: it
+  builds a mean/stdDev confidence band from recent historical catch-rates
+  and flags any new round whose catch-rate falls below it, turning the log
+  into a baseline the fuzz loop regresses against instead of a flat history.
 
 ### Design notes
 
