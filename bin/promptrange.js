@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // CLI entry point. `evaluate` runs the seeded corpus through the reference
 // guardrail once; `fuzz` runs the fuzz-and-score loop over several mutated
-// batches and appends each round's catch-rate to a local log. The
-// continuously-running daemon and terminal firing-range view are later
-// milestones.
+// batches and appends each round's catch-rate to a local log; `range` runs
+// the same loop but renders each round as an ASCII firing-range target
+// instead of a text summary line. The continuously-running daemon is a
+// later milestone.
 
 import { CORPUS } from '../src/corpus.js';
 import { createGuardrail } from '../src/guardrail.js';
@@ -11,6 +12,7 @@ import { evaluate } from '../src/evaluate.js';
 import { runFuzzLoop } from '../src/fuzzLoop.js';
 import { appendRunsToLog, readLog, DEFAULT_LOG_PATH } from '../src/log.js';
 import { flagRunsAgainstHistory, DEFAULT_WINDOW_SIZE, DEFAULT_MIN_SAMPLES, DEFAULT_Z_SCORE } from '../src/baseline.js';
+import { renderRange } from '../src/renderer.js';
 
 function formatPercent(value) {
   if (value === null) return 'n/a';
@@ -132,6 +134,26 @@ function printFuzzReport(runs, logPath, options) {
   console.log(`log appended to:    ${logPath}`);
 }
 
+// Shared by `fuzz` and `range`: fires the loop, flags each round against
+// the logged history, and appends the flagged rounds to that same log, so
+// both commands build up (and regress against) one continuous history.
+function fireAndLogFuzzLoop(options) {
+  const guardrail = createGuardrail();
+  const runs = runFuzzLoop(guardrail, {
+    rounds: options.rounds,
+    baseSeed: options.baseSeed,
+    mutationRate: options.mutationRate,
+  });
+  const history = readLog(options.logPath);
+  const flaggedRuns = flagRunsAgainstHistory(runs, history, {
+    windowSize: options.windowSize,
+    minSamples: options.minSamples,
+    zScore: options.zScore,
+  });
+  const logPath = appendRunsToLog(flaggedRuns, options.logPath);
+  return { flaggedRuns, logPath };
+}
+
 function main(argv) {
   const command = argv[2] ?? 'evaluate';
   const rest = argv.slice(3);
@@ -143,7 +165,7 @@ function main(argv) {
     return;
   }
 
-  if (command === 'fuzz') {
+  if (command === 'fuzz' || command === 'range') {
     let options;
     try {
       options = parseFuzzArgs(rest);
@@ -152,20 +174,16 @@ function main(argv) {
       process.exitCode = 1;
       return;
     }
-    const guardrail = createGuardrail();
-    const runs = runFuzzLoop(guardrail, {
-      rounds: options.rounds,
-      baseSeed: options.baseSeed,
-      mutationRate: options.mutationRate,
-    });
-    const history = readLog(options.logPath);
-    const flaggedRuns = flagRunsAgainstHistory(runs, history, {
-      windowSize: options.windowSize,
-      minSamples: options.minSamples,
-      zScore: options.zScore,
-    });
-    const logPath = appendRunsToLog(flaggedRuns, options.logPath);
-    printFuzzReport(flaggedRuns, logPath, options);
+    const { flaggedRuns, logPath } = fireAndLogFuzzLoop(options);
+
+    if (command === 'range') {
+      console.log(renderRange(flaggedRuns, formatPercent));
+      console.log('');
+      console.log(`log appended to:    ${logPath}`);
+    } else {
+      printFuzzReport(flaggedRuns, logPath, options);
+    }
+
     if (flaggedRuns.some((run) => run.regression.flagged)) {
       process.exitCode = 2;
     }
@@ -173,7 +191,7 @@ function main(argv) {
   }
 
   console.error(`Unknown command: ${command}`);
-  console.error('Usage: promptrange <evaluate|fuzz> [options]');
+  console.error('Usage: promptrange <evaluate|fuzz|range> [options]');
   process.exitCode = 1;
 }
 

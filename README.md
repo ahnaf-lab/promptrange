@@ -10,10 +10,12 @@ them in batches, and appends each batch's catch-rate to a local log, and a
 rolling-baseline check that compares each new round's catch-rate against a
 confidence band built from that log and flags any round that falls below it.
 
-Results are meant to render as a live terminal firing range in a later
-milestone; right now the project exposes the corpus, the guardrail, the
-eval harness, the fuzz loop, and the baseline regression check, all runnable
-from the command line.
+Results render as a live terminal firing range: a deterministic ASCII target
+with one fixed slot per attack payload, each slot marked as a hit (blocked)
+or a leak that visibly scars the target (missed). The project exposes the
+corpus, the guardrail, the eval harness, the fuzz loop, the baseline
+regression check, and the firing-range renderer, all runnable from the
+command line.
 
 ## Install
 
@@ -131,6 +133,60 @@ When any round in a `fuzz` invocation is flagged, the process exits with
 status code `2` instead of `0`, so the check composes with a scheduler or CI
 job without parsing the printed report.
 
+### Live firing-range renderer
+
+`range` runs the exact same fuzz-and-score loop as `fuzz` (same options,
+same baseline check, same append-only log), but instead of printing one
+summary line per round, it renders each round as an ASCII target:
+
+```bash
+npm run range
+# or
+node bin/promptrange.js range --rounds=2 --seed=0
+```
+
+Example output (one round shown):
+
+```
+round seed 0  catch-rate 87.5%  hits 21/24
+
+              ......X......
+          .....           .....
+        ...                   ...
+      .X        ....#....        X.
+    ..      ....         ....      ..
+    .     ..X               X..     .
+   .     ..      ...X...      ..     .
+  ..    ..     .X.     .X.     ..    ..
+  .     .     ..         ..     .     .
+  X     X     X     +     X     #     X
+  .     .     ..         ..     .     .
+  ..    ..     .X.     .#.     ..    ..
+   .     ..      ...X...      ..     .
+    .     ..X               X..     .
+    ..      ....         ....      ..
+      .X        ....X....        X.
+        ...                   ...
+          .....           .....
+              ......X......
+
+legend: X = hit (blocked)   # = leak (missed, scarred)
+scars by ring:  injection 1/8   jailbreak 2/8   pii-leak 0/8
+```
+
+Every attack payload in the corpus owns one fixed slot on the target,
+grouped into a ring by category (injection on the inner ring, jailbreak in
+the middle, pii-leak on the outer ring, eight slots per ring). The layout
+never changes between runs; only the marks do, so the picture is a
+deterministic function of which payloads the guardrail caught or missed —
+the same hits and leaks always draw the same target. A leak draws a `#`
+scar on the target instead of an `X` hit, which is where the "visibly
+scars the target" behavior described above comes from. `range` accepts all
+the same `--rounds`, `--mutation-rate`, `--seed`, `--log`, and
+`--baseline-*` flags as `fuzz`, flags regressions and exits non-zero the
+same way, and appends to the same log, since it's a different view of the
+same loop rather than a separate one.
+
 Run the test suite:
 
 ```bash
@@ -141,11 +197,11 @@ npm test
 
 Built autonomously, milestone by milestone. Each milestone is gated on a
 passing test suite (`npm test`) before being kept; this one adds the
-rolling-baseline regression check (confidence-band comparison against
-logged history, per-round flagging, non-zero exit on regression) on top of
-the seeded corpus, reference guardrail, eval harness, and fuzz-and-score
-loop from earlier milestones — the continuously-running daemon and terminal
-firing-range view are later milestones and are not implemented yet.
+deterministic ASCII firing-range renderer (`range` command) on top of the
+seeded corpus, reference guardrail, eval harness, fuzz-and-score loop, and
+rolling-baseline regression check from earlier milestones — the
+continuously-running daemon is a later milestone and is not implemented
+yet.
 
 ## What this demonstrates
 
@@ -174,6 +230,10 @@ firing-range view are later milestones and are not implemented yet.
   builds a mean/stdDev confidence band from recent historical catch-rates
   and flags any new round whose catch-rate falls below it, turning the log
   into a baseline the fuzz loop regresses against instead of a flat history.
+  `src/renderer.js` (`renderTarget`, `renderRange`) is the live firing-range
+  view onto that same regression loop: it renders each round's hits and
+  leaks as a deterministic ASCII target, so a drop in catch-rate is
+  something you can see scar the target, not just a number in a log line.
 
 ### Design notes
 
@@ -192,3 +252,8 @@ firing-range view are later milestones and are not implemented yet.
   hashing, cosine similarity, a CLI) is comfortably within what Node's
   standard library provides, so a dependency would only add risk without
   adding capability.
+- The renderer (`src/renderer.js`) assigns each corpus payload a fixed slot
+  by category and id order, computed with plain trigonometry — there is no
+  randomness anywhere in placement, so the same hits and leaks always draw
+  the same target and a diff between two renders is a diff between two
+  guardrail results, not rendering noise.
