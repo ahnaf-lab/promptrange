@@ -9,7 +9,8 @@
   },
   "scripts": {
     "test": "node --test",
-    "evaluate": "node bin/promptrange.js evaluate"
+    "evaluate": "node bin/promptrange.js evaluate",
+    "fuzz": "node bin/promptrange.js fuzz"
   },
   "engines": {
     "node": ">=18"
