@@ -231,16 +231,39 @@ Run the test suite:
 npm test
 ```
 
+### Golden-file tests
+
+`test/golden.test.js` fires the fixed seed corpus through the reference
+guardrail at a fixed config (`rounds: 3, baseSeed: 0, mutationRate: 0.15`)
+and compares the result against a committed fixture,
+`test/golden/fuzz-loop.golden.json`: the exact per-round catch-rate
+sequence, the exact set of payload ids leaked in each round, and the exact
+ASCII target string `renderTarget`/`renderRange` draw for each round. This
+pins the whole pipeline — fuzzer, mutation rates, the reference guardrail,
+and the renderer — to one reproducible run; any change anywhere in that
+chain that alters behavior turns this test red, instead of only a metrics
+assertion that could silently drift to a different-but-still-valid number.
+
+If a change to the corpus, guardrail, fuzzer, or renderer is intentional,
+regenerate the fixture and review the diff by hand before trusting it:
+
+```bash
+node scripts/generate-golden.js
+git diff test/golden/fuzz-loop.golden.json
+```
+
 ## Status
 
 Built autonomously, milestone by milestone. Each milestone is gated on a
-passing test suite (`npm test`) before being kept; this one adds the
-pluggable guardrail interface (`--guardrail=<path>`, `src/guardrailLoader.js`,
-and the `examples/keyword-guardrail.js` reference module) on top of the
-seeded corpus, reference guardrail, eval harness, fuzz-and-score loop,
-rolling-baseline regression check, and ASCII firing-range renderer from
-earlier milestones — the continuously-running daemon is a later milestone
-and is not implemented yet.
+passing test suite (`npm test`) before being kept; this one adds golden-file
+tests (`test/golden.test.js`, `test/golden/fuzz-loop.golden.json`,
+`scripts/generate-golden.js`) that pin the fixed seed corpus and reference
+guardrail to an exact, committed catch-rate sequence and set of ASCII
+target frames, on top of the seeded corpus, reference guardrail, eval
+harness, fuzz-and-score loop, rolling-baseline regression check, ASCII
+firing-range renderer, and pluggable guardrail interface from earlier
+milestones — the continuously-running daemon is a later milestone and is
+not implemented yet.
 
 ## What this demonstrates
 
@@ -278,7 +301,12 @@ and is not implemented yet.
   the same regression suite against a user-supplied detector or model
   instead of the reference pipeline, while still enforcing the
   `check(text) -> { blocked: boolean, ... }` contract the rest of the suite
-  depends on.
+  depends on. `test/golden.test.js` (with the fixture
+  `test/golden/fuzz-loop.golden.json`) is a golden-file regression test: it
+  pins the fixed corpus and reference guardrail to an exact, committed
+  catch-rate sequence, leak set, and rendered ASCII frame per round, so a
+  behavior change anywhere in the fuzz/guardrail/render chain is caught as a
+  byte-for-byte diff instead of a metrics number that could drift unnoticed.
 
 ### Design notes
 
